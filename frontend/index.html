@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Distributed Drawing Board</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; overflow: hidden; height: 100%; background: #0f172a; }
+    canvas { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; display: block; background: #0f172a; }
+
+    /* ── Top bar ── */
+    #topbar {
+      position: fixed; top: 0; left: 0; right: 0; height: 48px;
+      background: rgba(15,23,42,0.92); backdrop-filter: blur(8px);
+      border-bottom: 1px solid rgba(255,255,255,0.07);
+      display: flex; align-items: center; padding: 0 16px; gap: 12px;
+      z-index: 10; font-family: Arial, sans-serif;
+    }
+    #topbar .title { color: #94a3b8; font-size: 13px; font-weight: 600; letter-spacing: 0.5px; }
+    #topbar .sep { width: 1px; height: 20px; background: rgba(255,255,255,0.1); }
+    #ws-status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #64748b; }
+    #ws-dot { width: 8px; height: 8px; border-radius: 50%; background: #ef4444; transition: background 0.3s; }
+    #ws-dot.on { background: #22c55e; }
+
+    /* colour picker */
+    #colors { display: flex; gap: 6px; align-items: center; margin-left: auto; }
+    .swatch {
+      width: 22px; height: 22px; border-radius: 50%; cursor: pointer;
+      border: 2px solid transparent; transition: border-color 0.15s, transform 0.15s;
+    }
+    .swatch:hover { transform: scale(1.15); }
+    .swatch.active { border-color: #fff; }
+    #brush-label { color: #64748b; font-size: 12px; }
+    #brush-size { accent-color: #38bdf8; width: 80px; cursor: pointer; }
+    #clear-btn {
+      background: rgba(239,68,68,0.15); border: 1px solid rgba(239,68,68,0.3);
+      color: #f87171; font-size: 12px; padding: 4px 10px; border-radius: 5px;
+      cursor: pointer; font-family: Arial, sans-serif; transition: background 0.2s;
+    }
+    #clear-btn:hover { background: rgba(239,68,68,0.3); }
+
+  </style>
+</head>
+<body>
+  <!-- Top bar -->
+  <div id="topbar">
+    <span class="title">🎨 Distributed Drawing Board</span>
+    <div class="sep"></div>
+    <div id="ws-status"><div id="ws-dot"></div><span id="ws-label">Connecting…</span></div>
+    <div id="colors">
+      <span id="brush-label">Brush</span>
+      <input type="range" id="brush-size" min="1" max="20" value="3" />
+      <div class="swatch active" style="background:#38bdf8" data-color="#38bdf8"></div>
+      <div class="swatch" style="background:#f87171" data-color="#f87171"></div>
+      <div class="swatch" style="background:#4ade80" data-color="#4ade80"></div>
+      <div class="swatch" style="background:#facc15" data-color="#facc15"></div>
+      <div class="swatch" style="background:#c084fc" data-color="#c084fc"></div>
+      <div class="swatch" style="background:#fb923c" data-color="#fb923c"></div>
+      <div class="swatch" style="background:#ffffff" data-color="#ffffff"></div>
+      <button id="clear-btn">Clear</button>
+    </div>
+  </div>
+
+  <canvas id="board"></canvas>
+
+  <script>
+    // ── Canvas setup ──────────────────────────────────────────────────────────
+    const canvas = document.getElementById('board');
+    const ctx    = canvas.getContext('2d');
+    let drawing  = false;
+    let points   = [];
+    let color    = '#38bdf8';
+    let brushWidth = 3;
+
+    function resize() {
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      canvas.width  = window.innerWidth;
+      canvas.height = window.innerHeight;
+      ctx.putImageData(img, 0, 0);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    function strokePoints(p) {
+      if (p.length < 2) return;
+      ctx.strokeStyle = p[0].color || color;
+      ctx.lineWidth   = p[0].width || brushWidth;
+      ctx.lineJoin    = 'round';
+      ctx.lineCap     = 'round';
+      ctx.beginPath();
+      ctx.moveTo(p[0].x, p[0].y);
+      for (let i = 1; i < p.length; i++) ctx.lineTo(p[i].x, p[i].y);
+      ctx.stroke();
+    }
+
+    function sendStroke() {
+      if (points.length < 2) return;
+      const payload = { type: 'stroke', points: points.map(p => ({ ...p, color, width: brushWidth })), color, width: brushWidth };
+      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
+      points = [];
+    }
+
+    const addPoint = (x, y) => points.push({ x, y, color, width: brushWidth });
+
+    canvas.addEventListener('mousedown', e => { drawing = true; addPoint(e.offsetX, e.offsetY); });
+    canvas.addEventListener('mousemove', e => { if (!drawing) return; addPoint(e.offsetX, e.offsetY); strokePoints(points.slice(-2)); });
+    window.addEventListener('mouseup',   () => { if (drawing) { drawing = false; sendStroke(); } });
+
+    canvas.addEventListener('touchstart', e => { e.preventDefault(); const t = e.touches[0]; drawing = true; addPoint(t.clientX, t.clientY); });
+    canvas.addEventListener('touchmove',  e => { e.preventDefault(); const t = e.touches[0]; if (!drawing) return; addPoint(t.clientX, t.clientY); strokePoints(points.slice(-2)); });
+    canvas.addEventListener('touchend',   e => { e.preventDefault(); if (drawing) { drawing = false; sendStroke(); } });
+
+    // ── Colour & brush controls ───────────────────────────────────────────────
+    document.querySelectorAll('.swatch').forEach(sw => {
+      sw.addEventListener('click', () => {
+        document.querySelectorAll('.swatch').forEach(s => s.classList.remove('active'));
+        sw.classList.add('active');
+        color = sw.dataset.color;
+      });
+    });
+    document.getElementById('brush-size').addEventListener('input', e => { brushWidth = Number(e.target.value); });
+    document.getElementById('clear-btn').addEventListener('click', () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    });
+
+    // ── WebSocket ─────────────────────────────────────────────────────────────
+    const wsDot   = document.getElementById('ws-dot');
+    const wsLabel = document.getElementById('ws-label');
+    let socket;
+
+    function connect() {
+      socket = new WebSocket('ws://localhost:8080');
+      socket.addEventListener('open', () => {
+        wsDot.classList.add('on');
+        wsLabel.textContent = 'Connected';
+      });
+      socket.addEventListener('close', () => {
+        wsDot.classList.remove('on');
+        wsLabel.textContent = 'Reconnecting…';
+        setTimeout(connect, 1000);
+      });
+      socket.addEventListener('message', event => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'stroke') strokePoints(msg.points || []);
+        } catch (_) {}
+      });
+    }
+    connect();
+
+  </script>
+</body>
+</html>

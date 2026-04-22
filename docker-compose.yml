@@ -1,0 +1,95 @@
+version: '3.9'
+
+services:
+  replica1:
+    image: node:18
+    working_dir: /app/src
+    volumes:
+      - ./replica1:/app/src
+    command: sh -c "npm install && npx nodemon index.js"
+    environment:
+      - REPLICA_ID=replica1
+      - REPLICA_PORT=3001
+      - PEERS=http://replica2:3002,http://replica3:3003
+      - GATEWAY_URL=http://gateway:8080
+    ports:
+      - "3001:3001"
+    networks:
+      - raft-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3001/status"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+    restart: on-failure
+
+  replica2:
+    image: node:18
+    working_dir: /app/src
+    volumes:
+      - ./replica2:/app/src
+    command: sh -c "npm install && npx nodemon index.js"
+    environment:
+      - REPLICA_ID=replica2
+      - REPLICA_PORT=3002
+      - PEERS=http://replica1:3001,http://replica3:3003
+      - GATEWAY_URL=http://gateway:8080
+    ports:
+      - "3002:3002"
+    networks:
+      - raft-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3002/status"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+    restart: on-failure
+
+  replica3:
+    image: node:18
+    working_dir: /app/src
+    volumes:
+      - ./replica3:/app/src
+    command: sh -c "npm install && npx nodemon index.js"
+    environment:
+      - REPLICA_ID=replica3
+      - REPLICA_PORT=3003
+      - PEERS=http://replica1:3001,http://replica2:3002
+      - GATEWAY_URL=http://gateway:8080
+    ports:
+      - "3003:3003"
+    networks:
+      - raft-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3003/status"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+    restart: on-failure
+
+  gateway:
+    image: node:18
+    working_dir: /app/src
+    volumes:
+      - ./gateway:/app/src
+      - ./frontend:/app/frontend:ro
+    command: sh -c "npm install && node index.js"
+    environment:
+      - PORT=8080
+      - REPLICA_URLS=http://replica1:3001,http://replica2:3002,http://replica3:3003
+    ports:
+      - "8080:8080"
+    networks:
+      - raft-net
+    depends_on:
+      replica1:
+        condition: service_started
+      replica2:
+        condition: service_started
+      replica3:
+        condition: service_started
+    restart: on-failure
+
+networks:
+  raft-net:
+    driver: bridge
